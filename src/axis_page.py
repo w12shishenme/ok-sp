@@ -10,6 +10,7 @@ from src.daily_flow import axis as data, axis_advice, axis_record
 from src.daily_flow.axis import EMPTY, KINDS, Axis, AxisError, make
 
 TITLE = '打轴'
+LOWER_NONE = '不用（只打这一套）'
 SECTIONS = (('opening', '启动', '开场只打一遍，可以留空'), ('loop', '循环', '启动后重复，留空时「程序打」接着普攻'))
 PALETTE = ('skill', 'hold_skill', 'ultimate', 'finish', 'attack', 'charge', 'hold', 'release', 'gauge', 'dodge', 'wait')
 HINTS = {'switch': '切到这个人', 'skill': '按一下 E', 'hold_skill': '按住 E', 'ultimate': '按一下 Q',
@@ -304,6 +305,17 @@ def build_page(store=None, parent=None):
             layout.addLayout(row)
             row = QHBoxLayout()
             row.setSpacing(8)
+            row.addWidget(Label('下半场', 'strong'))
+            self.lower = ComboBox()
+            self.lower.setMinimumWidth(190)
+            self.lower.activated.connect(lambda _: self.set_lower())
+            row.addWidget(self.lower)
+            self.lower_note = Label('留空时和以前一样只打一套；选了轴后，上半场打完、换到下半场时自动换用这套。',
+                                    'secondary', word_wrap=True)
+            row.addWidget(self.lower_note, 1)
+            layout.addLayout(row)
+            row = QHBoxLayout()
+            row.setSpacing(8)
             self.new_button = Button('新建', 'plus', size='small')
             self.new_button.clicked.connect(lambda: self.create(Axis()))
             self.copy_button = Button('复制一套', 'layers', size='small')
@@ -574,12 +586,34 @@ def build_page(store=None, parent=None):
             self._loading = True
             self.names.clear()
             self.names.addItems(names)
+            self.lower.clear()
+            self.lower.addItems([LOWER_NONE] + names)
+            self.lower.setCurrentText(self.store.lower() or LOWER_NONE)
+            self.lower.setEnabled(bool(names))
             self._loading = False
             if names:
                 self.open(name or self.active or names[0], use=False)
             else:
                 self.show_axis(None)
             return True
+
+        def set_lower(self):
+            """换下半场绑定的轴；「不用」就是清空，回到只打一套。"""
+            if self._loading:
+                return
+            text = self.lower.currentText()
+            name = '' if text == LOWER_NONE else text
+            if name and name == self.active:
+                show_toast(self, '下半场不能和正在用的轴是同一套，请先选用别的轴。', tone='warning')
+                self.lower.setCurrentText(self.store.lower() or LOWER_NONE)
+                return
+            try:
+                self.store.use_lower(name)
+            except OSError:
+                show_toast(self, '没存上，请检查磁盘空间和文件权限。', tone='danger')
+                self.lower.setCurrentText(self.store.lower() or LOWER_NONE)
+                return
+            self.reload(self.axis.name if self.axis else '')
 
         def open(self, name, *, use=True):
             draft = self.draft and self.draft.name == name
@@ -610,8 +644,21 @@ def build_page(store=None, parent=None):
 
         def refresh(self, problem=''):
             found = self.axis
-            viewing = bool(found and found.name != self.active)
-            self.mode.setText('查看中' if viewing else '正在用' if self.active else '未选用')
+            lower_name = self.store.lower()
+            if self.lower.currentText() != (lower_name or LOWER_NONE):
+                self._loading = True
+                self.lower.setCurrentText(lower_name or LOWER_NONE)
+                self._loading = False
+            viewing = bool(found and found.name != self.active and found.name != lower_name)
+            if viewing:
+                mode = '查看中'
+            elif found and lower_name and found.name == lower_name:
+                mode = '下半场用'
+            elif self.active:
+                mode = '正在用'
+            else:
+                mode = '未选用'
+            self.mode.setText(mode)
             problems = data.check(found) if found else []
             ready = bool(found and not problems and found is not self.draft)
             self.use_button.setVisible(viewing)
@@ -681,7 +728,11 @@ def build_page(store=None, parent=None):
                 self._say('还不能用：' + '；'.join(problems), 'warning')
             elif viewing:
                 state = f'正在用「{self.active}」' if self.active else '还没有选用轴'
+                if lower_name:
+                    state += f'，下半场「{lower_name}」'
                 self._say(state + '。点「选用这套轴」才会切换，打轴开关不变。', 'text_secondary')
+            elif lower_name:
+                self._say(f'已保存。上半场「{self.active}」，下半场「{lower_name}」，改动从下一场战斗开始生效。', 'success')
             else:
                 self._say('已保存，可以用了。改动从下一场战斗开始生效。', 'success')
 

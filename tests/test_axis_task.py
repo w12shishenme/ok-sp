@@ -691,9 +691,9 @@ class SwitchTests(unittest.TestCase):
             with patch.object(axis, 'Store', return_value=store):
                 task._start(1)
                 store.use('')
-                self.assertEqual(axis_local.playing, '1'*32)
+                self.assertEqual(axis_local.playing, {'1'*32})
                 task.finish()
-                self.assertEqual(axis_local.playing, '')
+                self.assertEqual(axis_local.playing, set())
 
     def test_only_one_of_them_is_on(self):
         ours, fight = make(AxisTask), make(CombatAssist)

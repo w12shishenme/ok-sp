@@ -37,6 +37,7 @@ class View:
     wrong: float | None = None  # 按错键的时刻（monotonic）：当前这格变红并抖一下
     missed: int | None = None   # 刚漏掉的那步，打叉
     off: bool = False           # 现在不准：整条变灰
+    part: int = 0               # 0 只有一套轴；1 上半场；2 下半场
 
 
 def show(source):
@@ -285,6 +286,18 @@ def paint_strip(painter, width, height, view, now=0., old=None, slid=1.):
         paint_words(painter, view.words, middle, height, tone)
         return
     axis, n = view.axis, view.n
+    if view.part:
+        from PySide6.QtGui import QFont
+        painter.save()
+        font = QFont('Microsoft YaHei UI')
+        font.setPixelSize(max(7, round(height*.12)))
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor('#C9D2E0'))
+        painter.drawText(QRectF(0, height*.01, width-height*.05, height*.15),
+                         int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop),
+                         '上半场' if view.part == 1 else '下半场')
+        painter.restore()
     spots = places(axis, n, height, view.missed)
     if old and slid < 1:
         spots = {i: tuple(a+(b-a)*slid for a, b in zip(old.get(i, spot), spot)) for i, spot in spots.items()}

@@ -326,12 +326,12 @@ class Library(Local):
         name, local_id = self.install()
         self.offer()
         item = self.check()
-        with patch.object(axis_local, 'playing', local_id):
+        with patch.object(axis_local, 'playing', {local_id}):
             self.assertRaisesRegex(records.RecordError, '本场', self.change, item, '卸载')
         def start(_):
-            axis_local.playing = local_id
+            axis_local.playing = {local_id}
             return {'text': axis.dump(V2)}
-        with patch.object(axis_local, 'playing', ''), patch.object(self.client, 'data', start):
+        with patch.object(axis_local, 'playing', set()), patch.object(self.client, 'data', start):
             self.assertRaisesRegex(records.RecordError, '本场', self.change, item)
         axis_local.edit(self.store, EDIT, name)
         self.assertRaisesRegex(records.RecordError, '变化', self.change, item, '更新', True)

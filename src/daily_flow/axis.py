@@ -413,8 +413,9 @@ class Track:
 
 
 class Store:
-    """configs/axes 里的轴，一条一个文本文件；另记正在用哪一条。"""
+    """configs/axes 里的轴，一条一个文本文件；另记正在用哪一条，以及下半场绑定的那一条。"""
     USING = '正在使用.txt'
+    LOWER = '下半场.txt'
     LONGEST = 40  # 文件名只取名字的前这么多字
 
     def __init__(self, folder=FOLDER):
@@ -449,6 +450,12 @@ class Store:
 
     def delete(self, name):
         self._file(name).unlink(missing_ok=True)
+        lower = self.folder/self.LOWER
+        try:
+            if lower.read_text('utf-8').strip() == name:  # 删掉的是下半场绑定的那条
+                lower.unlink(missing_ok=True)
+        except (OSError, UnicodeError):
+            pass
 
     def using(self):
         path = self.folder/self.USING
@@ -461,3 +468,20 @@ class Store:
     def use(self, name):
         self.folder.mkdir(parents=True, exist_ok=True)
         (self.folder/self.USING).write_text(name, 'utf-8')
+
+    def lower(self):
+        """下半场绑定的轴；没绑定、轴不在，或者和正在用的是同一条时为空。"""
+        path = self.folder/self.LOWER
+        try:
+            name = path.read_text('utf-8').strip()
+        except (OSError, UnicodeError):
+            return ''
+        return name if name and name in self.names() and name != self.using() else ''
+
+    def use_lower(self, name):
+        path = self.folder/self.LOWER
+        if not name:
+            path.unlink(missing_ok=True)
+            return
+        self.folder.mkdir(parents=True, exist_ok=True)
+        path.write_text(name, 'utf-8')

@@ -200,7 +200,7 @@ def prepare(client, item, action, store=None, *, keep=False):
     row = item.row
     if action not in ('更新', '回退', '卸载'):
         raise ValueError('未知操作')
-    if row.local_id == axis_local.playing:
+    if row.local_id in axis_local.playing:
         raise RecordError(WAIT)
     if item.differences and not keep:
         raise RecordError('本地改过，请先留一份副本或取消。')
@@ -239,7 +239,7 @@ def _apply(store, item, action, current, keep):
     with axis_local.lock:
         axis_local.recover(store)
         records = installed.load(store.folder.parent / 'workshop' / 'installed.json')
-        if row.local_id == axis_local.playing:
+        if row.local_id in axis_local.playing:
             raise RecordError(WAIT)
         if row not in records or wa.locate(store, row.local_id) != item.name:
             raise RecordError(STALE)

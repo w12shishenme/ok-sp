@@ -21,12 +21,15 @@ class Timing:
     def __init__(self):
         self.count = self.total = self.largest = 0
         self.worst = {}
+        self.stage = ''  # 上下半场两套轴时写「上半场」「下半场」；只有一套时为空，报告保持原样
 
     def late(self, axis, n, delay, reason):
         if delay <= 1e-7 or axis.at(n) is None:
             return
         opening = len(axis.opening)
         cell = f'启动{n+1}' if n < opening else f'循环{(n-opening)%len(axis.loop)+1}'
+        if self.stage:
+            cell = f'{self.stage}·{cell}'
         if cell not in self.worst or delay > self.worst[cell][0]:
             self.worst[cell] = delay, reason
 
@@ -321,6 +324,15 @@ class Sender:
             self.play.pause(self.now())
             self.wake.notify()
             self.check()
+
+    def switch(self, play):
+        """换到另一套轴：先松开旧计划按住的键、清掉队列，再让发送线程改用新的 Play。"""
+        self.pause()
+        with self.wake:
+            self.play = play
+            play.timing = self.timing
+            self.released = None
+            self.wake.notify()
 
     def close(self):
         self.closed = True

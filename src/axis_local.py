@@ -13,7 +13,7 @@ from threading import RLock
 from src import workshop_installed as installed
 
 lock = RLock()
-playing = ''  # 本场开打时的副本编号，中途切换选用也不变
+playing = set()  # 本场开打时在用的副本编号（上半场、下半场各一个），中途切换选用也不变
 
 
 def digest(content):
@@ -195,11 +195,15 @@ def choose(store, name, stage, undo):
 def rename(store, axis, name):
     """改名，编号和选择跟着走。旧文件删掉以前哪步失败，都撤回新的那份和改过的选择，只留原来那一份。"""
     old, using = axis.name, selected(store)
+    lower = store.lower() == old
     with TemporaryDirectory(dir=store.folder, ignore_cleanup_errors=True) as folder, ExitStack() as undo:
         saved = edit(store, replace(axis, name=store.free(name)), old)
         undo.callback((store.folder / (saved + '.axis')).unlink)
         if old == using:
             choose(store, saved, type(store)(folder), undo)
+        if lower:  # 下半场绑定的那条改名，绑定跟着走
+            store.use_lower(saved)
+            undo.callback(store.use_lower, old)
         store.delete(old)
         undo.pop_all()
     return saved

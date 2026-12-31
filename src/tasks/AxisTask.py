@@ -11,7 +11,7 @@ from time import monotonic
 from types import SimpleNamespace
 
 from src import axis_local, axis_overlay, task_settings
-from src.daily_flow import axis, axis_keys, classic_combat, reconnect
+from src.daily_flow import axis, axis_halves, axis_keys, classic_combat, reconnect
 from src.daily_flow.axis_follow import RUNNING, Follow
 from src.daily_flow.axis_play import Play, Seen
 from src.daily_flow.axis_record import Recording
@@ -36,9 +36,9 @@ UNTIMED_FRAMES = 2  # 连续两帧未看到倒计时再提示，避免开场倒�
 
 
 def chosen():
-    """正在用的轴；没有或写坏了时返回 (None, 原因)。"""
+    """正在用的轴（上下半场两套时是上半场）；没有或写坏了时返回 (None, 原因)。"""
     store = axis.Store()
-    axis_local.playing = ''
+    axis_local.playing.clear()
     try:
         name = axis_local.selected(store)
     except (OSError, ValueError):
@@ -47,12 +47,41 @@ def chosen():
         return None, NO_AXIS
     try:
         found = store.load(name)
-        axis_local.playing = axis_local.identity(store.folder / (name+'.axis'))
+        identity = axis_local.identity(store.folder / (name+'.axis'))
+        if identity:
+            axis_local.playing.add(identity)
         return found, ''
     except axis.AxisError as error:
         return None, f'「{name}」这套轴有问题：{error.problems[0]}'
     except (OSError, UnicodeError):
         return None, f'读不出「{name}」这套轴'
+
+
+def chosen_lower():
+    """下半场绑定的轴：没绑定返回 (None, '')，绑定了但读不出来返回 (None, 说明，本场只打上半场)。"""
+    try:
+        store = axis.Store()
+        name = store.lower()
+    except (OSError, ValueError):
+        return None, ''
+    if not name:
+        return None, ''
+    try:
+        found = store.load(name)
+    except axis.AxisError as error:
+        return None, f'下半场轴「{name}」有问题：{error.problems[0]}，本场只打上半场'
+    except (OSError, UnicodeError):
+        return None, f'读不出下半场轴「{name}」，本场只打上半场'
+    identity = axis_local.identity(store.folder / (name+'.axis'))
+    if identity:
+        axis_local.playing.add(identity)
+    return found, ''
+
+
+def _stage_pair(found):
+    """一套轴在场上用的进度：提醒和程序打共用同一个 Track。"""
+    track = axis.Track(found)
+    return Follow(found, track), Play(found, track)
 
 
 def _lit(state, name):
@@ -106,6 +135,11 @@ class AxisAssist:
         self.recording = None
         self._reason, self._checks, self._doubts = '', 0, 0
         self._note = -1e9, ''
+        self._stage = 0                 # 0 上半场，1 下半场
+        self._upper = self._lower = self._detector = None
+        self._probe_at = -1e9           # 上一次看轮盘的时刻
+        self._learned = False           # 本场有没有给上半场队伍补过轮盘模板
+        self._half_problem = ''         # 下半场轴读不出来时的说明
         self.arrange_settings()
 
     def arrange_settings(self):
@@ -303,6 +337,9 @@ class AxisAssist:
                 self._start(now)
             self._seen_at, self._over = now, False
             axis_overlay.show(self)
+            if frame is not None and self._detector is not None and not self._learned:
+                self._learned = self._learn_upper(frame)
+            self._half(frame, now)
             follow = self._follow
             if follow is not None:
                 slot = self._slot(frame, follow.axis)
@@ -340,18 +377,103 @@ class AxisAssist:
                 self._untimed_frames = 0
 
     def _start(self, now):
-        """新的一场：重新读轴，这样在「打轴」页改完马上生效。"""
+        """新的一场：重新读轴，这样在「打轴」页改完马上生效。下半场绑定了轴就一起读。"""
         self._report()
         with axis_local.lock:
             found, self._reason = chosen()
+            lower, self._half_problem = chosen_lower()
         track = axis.Track(found) if found else None
         with self._lock:
+            self._upper = found
+            self._lower = lower if found else None
+            self._stage = 0
+            self._detector = (axis_halves.HalfSwitch(found.team, lower.team, now)
+                              if found and lower else None)
+            self._learned = False
             self._follow, self._play = (Follow(found, track), Play(found, track)) if found else (None, None)
             self._timed, self._untimed_frames = now-self._clock_at <= combat.PROMPT_STALE, 0
         self._fighting, self._began, self._checks, self._doubts, self._note = True, now, 0, 0, (-1e9, '')
+        if found and self._detector:
+            self._note = (now, f'上半场按「{found.name}」，下半场换「{lower.name}」')
+        elif found and self._half_problem:
+            self._note = (now, self._half_problem)
         self._announced = False
         self._simple = self._untimed_noted = False
-        self.info_set('状态', self._reason or f'看到战斗，按「{found.name}」打轴')
+        hint = f'，下半场自动换「{lower.name}」' if self._detector else ''
+        problem = f'（{self._half_problem}）' if self._half_problem else ''
+        self.info_set('状态', self._reason or f'看到战斗，按「{found.name}」打轴{hint}{problem}')
+
+    # 上下半场 ------------------------------------------------------------
+    def _members(self, frame):
+        """左下角轮盘四个位置认出来的人（slug）；认不出时 None。"""
+        try:
+            seen = team_wheel._people().recognize_wheel(frame, min_score=team_wheel.SURE)
+        except Exception:
+            return None
+        return seen.members if seen else None
+
+    def _visible(self, frame):
+        """轮盘在画面上（能看见角标），不管认不认得出头像。"""
+        for members in {len(self._upper.team), len(self._lower.team)}:
+            if 2 <= members <= 4 and team_wheel.active(frame, members) is not None:
+                return True
+        return False
+
+    def _learn_upper(self, frame):
+        """上半场队伍里没有轮盘模板的人，留一份这一帧的头像；之后才认得出上半场的人不在了。
+
+        轮盘还没露出来（角标看不见）时先不记，返回 False 让下一帧再试；处理过返回 True。"""
+        if frame is None or self._upper is None or not self._visible(frame):
+            return False
+        try:
+            from src.daily_flow.char_catalog import resolve_character
+            recognizer = team_wheel._people()
+            known = getattr(recognizer, 'wheel_templates', {})
+            team = tuple(self._upper.team) + (None,)*4
+            slots = []
+            for name in team[:4]:
+                info = resolve_character(name) if name else None
+                slots.append(info.slug if info and info.slug not in known else None)
+            if any(slots):
+                recognizer.learn_wheel_from_frame(frame, tuple(slots))
+        except Exception:
+            pass
+        return True
+
+    def _half(self, frame, now):
+        """把这一帧的轮盘喂给换场检测；换场时切换两套轴。返回是否换了轴。"""
+        detector = self._detector
+        if detector is None or now-self._probe_at < axis_halves.PROBE:
+            return False
+        self._probe_at = now
+        changed = detector.look(self._members(frame), now, visible=self._visible(frame))
+        if changed is None:
+            return False
+        self._switch_stage(changed, now)
+        return True
+
+    def _switch_stage(self, to, now):
+        """换到另一半的轴：从那一套的「启动」重新开始，并按那一队的配置重新核对队伍。"""
+        found = self._lower if to else self._upper
+        if found is None:
+            return
+        word = '下半场' if to else '上半场'
+        follow, play = _stage_pair(found)
+        sender, hands = (self._sender, self._hands) if self._driving else (None, None)
+        with self._lock:
+            self._stage = 0 if to == 0 else 1
+            self._follow, self._play = follow, play
+            self._checks, self._doubts, self._reason = 0, 0, ''  # 新的一队要重新核对
+            self._announced = False
+            self._red_at = self._finish_after = -1e9
+            self._note = (now, f'已换到{word}「{found.name}」')
+        if sender is not None:
+            sender.switch(play)
+            if self._timing is not None:
+                self._timing.stage = word
+            if hands is not None:
+                hands.track = play.track
+        self.info_set('状态', f'已换到{word}，按「{found.name}」打轴')
 
     def _untimed_only(self):
         return self.config.get(WHO) == PROGRAM and not self._timed and self._untimed_frames >= UNTIMED_FRAMES
@@ -396,12 +518,15 @@ class AxisAssist:
     def finish(self):
         self._listen(False)
         with axis_local.lock:
-            axis_local.playing = ''
+            axis_local.playing.clear()
         with self._lock:
             if self._driving and self._sender is not None:
                 self._sender.pause()
             self._report()
             self._follow = self._play = self._player = None
+            self._stage = 0
+            self._upper = self._lower = self._detector = None
+            self._probe_at, self._learned, self._half_problem = -1e9, False, ''
             self._timed, self._untimed_frames = False, 0
         self._waiting_at = None
         self._fighting = self._over = self._untimed_noted = False
@@ -468,6 +593,8 @@ class AxisAssist:
         journal.assert_clear()
         self.info_set('状态', f'看到战斗，按「{self._play.axis.name}」打轴')
         timing = self._timing or Timing()
+        if self._detector:
+            timing.stage = '下半场' if self._stage else '上半场'
         sender = Sender(self._play, native, journal, timing)
         detector = ClassicAlertDetector(strategy=classic_combat.alert_strategy_from_config(self.config))
         detector.start(classic_combat.pid_from_native(native))
@@ -479,6 +606,8 @@ class AxisAssist:
                     self._play.hits = self._follow.hits
                     has_finish = self._follow.has_finish
 
+                    assist = self
+
                     class _BoundAxisPlayer(AxisPlayer):
                         def __init__(self, prompts=None, *, untimed=False):
                             super().__init__(
@@ -487,6 +616,13 @@ class AxisAssist:
                                 detector=detector,
                                 axis_handles_finish=has_finish,
                             )
+
+                        def options(self, task):
+                            # 换到下半场后按下半场那套轴有没有「处决」决定要不要自动追击红圈
+                            follow = assist._follow
+                            if follow is not None:
+                                self.axis_handles_finish = follow.has_finish
+                            return super().options(task)
 
                     player = _BoundAxisPlayer
                     self._red_at = -1e9
@@ -497,7 +633,7 @@ class AxisAssist:
                 try:
                     result = combat.run_combat(self, native, lease, journal, lost_after=self.lost_after, untimed=True,
                                                player=player, person=hands, allow_manual_skills=False, choose_attack=self.act,
-                                               sender=self._sender)
+                                               sender=self._sender, watch=self._during)
                 finally:
                     hands.reaction = None
                     self._sender = self._hands = None
@@ -506,6 +642,11 @@ class AxisAssist:
             detector.stop()
         self.finish()
         return '战斗结束，继续等下一场' if result.startswith('战斗画面消失') else result
+
+    def _during(self, state, now):
+        """程序打时每帧认完画面调用：只看轮盘有没有换到下半场，不改出招。"""
+        if state.get('page') == 'combat':
+            self._half(state.get('frame'), now)
 
     def _hand_over(self, hands):
         """程序停手，改为跟着玩家走。他抢手时已经按下的键先补记，再从那里接着听，第一下切人或技能不会漏。"""
@@ -574,21 +715,26 @@ class AxisAssist:
             follow, play = self._follow, self._play
             if follow is None:
                 return axis_overlay.View(None, words=self._reason, off=True)
+            part = self._stage + 1 if self._detector is not None else 0
+            half_done = '上半场打完了，等换到下半场'
+            note_at, note = self._note
             if self._driving:
                 n = play.track.n
                 step = play.axis.at(n)
                 if step is None:
-                    return axis_overlay.View(None, words=NORMAL)
+                    return axis_overlay.View(None, words=half_done if part == 1 else NORMAL)
                 share = min(1., play.spent/step.seconds) if step.seconds else 0.
-                time, words = self._note
-                return axis_overlay.View(play.axis, n, share, words=words if now-time < SHOWN else '')
+                return axis_overlay.View(play.axis, n, share, words=note if now-note_at < SHOWN else '', part=part)
             share, slip = follow.tick(now), follow.slip
             if follow.step is None:
-                return axis_overlay.View(None, words=self._reason or '启动打完了，后面自己打', off=bool(self._reason))
+                done = half_done if part == 1 else self._reason or '启动打完了，后面自己打'
+                return axis_overlay.View(None, words=done, off=bool(self._reason))
             off = self._reason or follow.unclear(now)
             if off or slip is None or now-slip.time >= SHOWN:
                 words = off or (UNTIMED if self._untimed_only() else '')
+                if not words and now-note_at < SHOWN:
+                    words = note
                 return axis_overlay.View(follow.axis, follow.track.n, share, follow.dark(follow.step.kind, now),
-                                         words, off=bool(off))
+                                         words, off=bool(off), part=part)
             return axis_overlay.View(follow.axis, follow.track.n, share, follow.dark(follow.step.kind, now), slip.words,
-                                     wrong=slip.time if slip.missed is None else None, missed=slip.missed)
+                                     wrong=slip.time if slip.missed is None else None, missed=slip.missed, part=part)
