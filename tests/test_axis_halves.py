@@ -15,6 +15,9 @@ TEA = '名称: 上半场轴\n队伍: 灰姑娘, 库拉蒂\n1 技能, 普攻 1秒
 TEA_TEAM = ('cinderella', 'gratia')
 LOWER = '名称: 下半场轴\n队伍: 汀思黎, 菲斯\n1 技能'
 LOWER_TEAM = ('tinsley', 'feys')
+# 和测试副本里用户实际用的两套轴一致：2 号位都是汀思黎，其余三人各不相同
+REAL_UPPER = ('侦探', '汀思黎', '梭闪', '菲斯')
+REAL_LOWER = ('灰姑娘', '汀思黎', '馨西亚二世', '库拉蒂')
 
 
 def members(team, size=4):
@@ -166,6 +169,74 @@ class HalfSwitchTests(unittest.TestCase):
             self.assertIsNone(detector.look(('cinderella', None, None, None), .2+i*.2, visible=True))
         self.assertEqual(detector.stage, 0)
 
+    def test_a_conflicting_face_proves_the_upper_team_is_gone(self):
+        detector = HalfSwitch(REAL_UPPER, REAL_LOWER)
+        self.assertIsNone(detector.look((None, None, 'susan', 'feys'), 0., visible=True))
+        self.assertTrue(detector.armed)
+        # 2 号位汀思黎对得上上半场，4 号位却长着别人的脸：有冲突就不是上半场，不必等一个都认不出
+        faces = (None, 'tinsley', None, 'firtho')
+        for now in (.2, .4, .6, .8):
+            self.assertIsNone(detector.look(faces, now, visible=True))
+        self.assertEqual(detector.look(faces, 1.0, visible=True), 1)
+
+    def test_conflict_without_ever_seeing_the_upper_team_does_not_switch(self):
+        detector = HalfSwitch(REAL_UPPER, REAL_LOWER)
+        for i in range(1, 20):
+            self.assertIsNone(detector.look((None, None, None, 'firtho'), i*.2, visible=True))
+        self.assertFalse(detector.armed)
+        self.assertEqual(detector.stage, 0)
+
+    def test_only_the_shared_slot_showing_switches_after_a_longer_wait(self):
+        detector = HalfSwitch(REAL_UPPER, REAL_LOWER)
+        # 和真实战斗截图一样：在场的那位和有角标的 1 号位认不出，3、4 号位认出梭闪、菲斯
+        self.assertIsNone(detector.look((None, None, 'susan', 'feys'), 0., visible=True))
+        self.assertTrue(detector.armed)
+        # 下半场在场的是 3 号位馨西亚二世，轮盘只认得出 2 号位两队共用的汀思黎
+        faces = (None, 'tinsley', None, None)
+        at = None
+        for i in range(1, 40):
+            if detector.look(faces, i*.2, visible=True) is not None:
+                at = i*.2
+                break
+        self.assertAlmostEqual(at, .2 + axis_halves.PARTIAL)
+        self.assertEqual(detector.stage, 1)
+        # 换到下半场以后，只认得出汀思黎凑不出上半场整队，不会又退回上半场
+        for i in range(1, 15):
+            self.assertIsNone(detector.look(faces, 8+i*.2))
+        self.assertEqual(detector.stage, 1)
+
+    def test_partial_lower_never_fires_before_the_upper_team_was_seen_whole(self):
+        detector = HalfSwitch(REAL_UPPER, REAL_LOWER)
+        for i in range(1, 30):  # 6 秒，远超 PARTIAL
+            self.assertIsNone(detector.look((None, 'tinsley', None, None), i*.2, visible=True))
+        self.assertFalse(detector.armed)
+        self.assertEqual(detector.stage, 0)
+
+    def test_partial_lower_resets_when_the_upper_team_shows_up_again(self):
+        detector = HalfSwitch(REAL_UPPER, REAL_LOWER)
+        self.assertIsNone(detector.look((None, None, 'susan', 'feys'), 0., visible=True))
+        shared = (None, 'tinsley', None, None)
+        for i in range(1, 9):   # 只认得出汀思黎 1.6 秒，还不到 PARTIAL
+            self.assertIsNone(detector.look(shared, i*.2, visible=True))
+        self.assertIsNone(detector.look((None, None, 'susan', 'feys'), 1.8, visible=True))
+        for i in range(1, 6):   # 重新计时，再 1 秒仍不到 PARTIAL
+            self.assertIsNone(detector.look(shared, 1.8+i*.2, visible=True))
+        self.assertEqual(detector.stage, 0)
+
+    def test_partial_lower_needs_the_wheel_to_be_visible(self):
+        detector = HalfSwitch(REAL_UPPER, REAL_LOWER)
+        self.assertIsNone(detector.look((None, None, 'susan', 'feys'), 0., visible=True))
+        for i in range(1, 30):  # 轮盘看不见（演出里）：认出来也不算
+            self.assertIsNone(detector.look((None, 'tinsley', None, None), i*.2))
+        self.assertEqual(detector.stage, 0)
+
+    def test_a_one_member_upper_team_counts_its_only_face_as_the_whole_team(self):
+        detector = HalfSwitch(('汀思黎',), ('汀思黎', '菲斯'))
+        for i in range(1, 30):  # 上半场只有一人时认出这一个人就是整队在场，不走「只剩半张脸」的兜底
+            self.assertIsNone(detector.look(('tinsley', None, None, None), i*.2, visible=True))
+        self.assertTrue(detector.armed)
+        self.assertEqual(detector.stage, 0)
+
     def test_back_to_upper_needs_a_steady_run(self):
         detector = HalfSwitch(('灰姑娘', '库拉蒂'), ('汀思黎', '菲斯'))
         for now in (0., .2, .4, .6):
@@ -247,6 +318,23 @@ if Case is not None:
             self.half(.2, None)
             self.assertEqual(self.task._stage, 1)
             self.assertIs(self.task.view().axis, self.lower)
+
+        def test_shared_slot_member_alone_switches_after_the_upper_team_was_seen(self):
+            self.upper = axis.parse('名称: 上半\n队伍: 侦探, 汀思黎, 梭闪, 菲斯\n1 技能')
+            self.lower = axis.parse('名称: 下半\n队伍: 灰姑娘, 汀思黎, 馨西亚二世, 库拉蒂\n1 技能')
+            self.found = self.upper, ''
+            self.visible = True
+            self.members = (None, None, 'susan', 'feys')
+            self.frames(.2)
+            self.assertTrue(self.task._detector.armed)
+            self.members = (None, 'tinsley', None, None)
+            self.frames(1.0)   # 只剩 2 号位汀思黎，还不到 PARTIAL
+            self.assertEqual(self.task._stage, 0)
+            self.assertIs(self.task.view().axis, self.upper)
+            self.frames(1.5)
+            self.assertEqual(self.task._stage, 1)
+            self.assertIs(self.task.view().axis, self.lower)
+            self.assertEqual(self.task.info['状态'], '已换到下半场，按「下半」打轴')
 
         def test_two_frames_of_lower_faces_do_not_switch(self):
             self.half(.2, None)

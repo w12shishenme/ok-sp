@@ -2,8 +2,12 @@
 
 上半场 -> 下半场，满足一条就换：
   1. 轮盘上认出的是下半场那队人：至少 2 位（只有 1 人的队伍 1 位）逐位对上、没有一位认成别人，连续够久；
-  2. 上半场那队人已经确认在场过，之后轮盘看得见（角标在），却一个上半场的人都没认出来，连续够久。
-     下半场角色没有轮盘头像模板、认不出来时靠这一条。
+  2. 上半场那队人已经确认在场过，之后轮盘看得见（角标在），却认不出上半场的人，或者认出的人里
+     有和上半场队伍位置对不上的（长着别人的脸，就不可能是上半场），连续够久。
+     下半场角色没有轮盘头像模板、认不出来时靠这一条；
+  3. 两队有同位置的同一个人时（实机两队 2 号位都是汀思黎），下半场可能只认得出这一个人：没有冲突，
+     却凑不出下半场那队人。上半场整队确认在场过（armed）之后，轮盘上只剩这种两队共用位置的脸、
+     凑不出上半场整队，持续更久（PARTIAL）也算换场；上半场从没凑齐过就不算，免得只认出 1 张脸时误切。
 下半场 -> 上半场：又稳定认出上半场那队人满 BACK 秒才退回，免得一帧误读来回跳。
 
 轮盘头像只能认出现有模板里有的角色（assets/chars/wheel 与 configs/char_wheel_cache），其余靠任务在
@@ -13,6 +17,7 @@ from src.daily_flow.char_catalog import resolve_character
 
 CONFIRM = .5     # 下半场那队人在轮盘上连续出现多久算换场
 GONE = .8        # 上半场的人看不见、轮盘还在，持续多久算换场
+PARTIAL = 2.      # 只剩两队共用位置的脸、没冲突也凑不出整队时，持续多久才算换场（比 GONE 保守得多）
 BACK = 1.2       # 下半场又稳定看到上半场那队人多久才退回上半场
 FRAMES = 3       # 至少几帧
 GAP = .6         # 两帧之间隔这么久，前面的累计作废
@@ -69,10 +74,10 @@ class HalfSwitch:
         self.upper, self.lower = tuple(upper_team), tuple(lower_team)
         self.stage = 0
         self.armed = False       # 上半场那队人已经在轮盘上确认看到过
-        self._lower, self._gone, self._back = _Run(), _Run(), _Run()
+        self._lower, self._gone, self._partial, self._back = _Run(), _Run(), _Run(), _Run()
 
     def _reset(self):
-        for run in (self._lower, self._gone, self._back):
+        for run in (self._lower, self._gone, self._partial, self._back):
             run.clear()
 
     def look(self, members, now, *, visible=False):
@@ -91,16 +96,28 @@ class HalfSwitch:
                 self._lower.clear()   # 轮盘看清了，但不是下半场的人
             else:
                 self._lower.expired(now)
-            # 上半场的人不在了：轮盘看得见（角标在），却一个上半场的人都没认出来
-            if visible and not upper_here and ok_up == 0:
+            # 上半场的人不在了：轮盘看得见（角标在），却认不出上半场的人（一个都没有），
+            # 或者认出来的人里有和上半场队伍位置对不上的（bad_up>0：长着别人的脸就不可能是上半场）
+            if visible and not upper_here and (ok_up == 0 or bad_up > 0):
                 self._gone.hit(now)
             else:
                 self._gone.clear()
-            if self._lower.long(now, CONFIRM) or (self.armed and self._gone.long(now, GONE)):
+            # 只认得出两队共用位置的那张脸（如 2 号位汀思黎）：没有冲突，却凑不出上半场整队，也凑不出下半场整队。
+            # 上半场整队确认看到过（armed）之后这种样子一直不变够久才换；从没凑齐过就不算。
+            if (visible and self.armed and not upper_here and bad_up == 0
+                    and ok_up > 0 and ok_lo > 0 and bad_lo == 0):
+                self._partial.hit(now)
+            elif members is None:
+                self._partial.expired(now)
+            else:
+                self._partial.clear()
+            if (self._lower.long(now, CONFIRM) or (self.armed and (
+                    self._gone.long(now, GONE) or self._partial.long(now, PARTIAL)))):
                 return self._to(1)
             return None
         self._lower.clear()
         self._gone.clear()
+        self._partial.clear()
         ok_up, bad_up = compare(members, self.upper)
         if members is not None and ok_up >= _need(self.upper) and not bad_up:
             self._back.hit(now)
