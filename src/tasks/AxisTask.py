@@ -138,6 +138,7 @@ class AxisAssist:
         self._stage = 0                 # 0 上半场，1 下半场
         self._upper = self._lower = self._detector = None
         self._probe_at = -1e9           # 上一次看轮盘的时刻
+        self._diagnosed = -1e9          # 上一次记「换场探测」诊断日志的时刻
         self._learned = False           # 本场有没有给上半场队伍补过轮盘模板
         self._half_problem = ''         # 下半场轴读不出来时的说明
         self.arrange_settings()
@@ -392,6 +393,7 @@ class AxisAssist:
             self._detector = (axis_halves.HalfSwitch(found.team, lower.team, now)
                               if found and lower else None)
             self._learned = False
+            self._diagnosed = -1e9
             self._follow, self._play = (Follow(found, track), Play(found, track)) if found else (None, None)
             self._timed, self._untimed_frames = now-self._clock_at <= combat.PROMPT_STALE, 0
         self._fighting, self._began, self._checks, self._doubts, self._note = True, now, 0, 0, (-1e9, '')
@@ -448,8 +450,17 @@ class AxisAssist:
         if detector is None or now-self._probe_at < axis_halves.PROBE:
             return False
         self._probe_at = now
-        changed = detector.look(self._members(frame), now, visible=self._visible(frame))
+        members = self._members(frame)
+        visible = self._visible(frame)
+        changed = detector.look(members, now, visible=visible)
         if changed is None:
+            # 两套轴时开场队别未定（未 armed）期间每半秒记一条轮盘读数，供阈值校准
+            if detector.stage == 0 and not detector.armed and now-self._diagnosed >= .5:
+                self._diagnosed = now
+                self.log_info(
+                    f'换场探测 visible={visible} members={members} '
+                    f'up={axis_halves.compare(members, detector.upper)} '
+                    f'lo={axis_halves.compare(members, detector.lower)}')
             return False
         self._switch_stage(changed, now)
         return True
@@ -528,7 +539,7 @@ class AxisAssist:
             self._follow = self._play = self._player = None
             self._stage = 0
             self._upper = self._lower = self._detector = None
-            self._probe_at, self._learned, self._half_problem = -1e9, False, ''
+            self._probe_at, self._diagnosed, self._learned, self._half_problem = -1e9, -1e9, False, ''
             self._timed, self._untimed_frames = False, 0
         self._waiting_at = None
         self._fighting = self._over = self._untimed_noted = False
