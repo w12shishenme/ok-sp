@@ -205,11 +205,57 @@ class HalfSwitchTests(unittest.TestCase):
             self.assertIsNone(detector.look(faces, 8+i*.2))
         self.assertEqual(detector.stage, 1)
 
-    def test_partial_lower_never_fires_before_the_upper_team_was_seen_whole(self):
+    def test_shared_slot_at_battle_start_also_counts_as_lower_after_a_longer_wait(self):
+        # 第二场战斗开场就是下半队，从没认出上半整队（armed 永远不成）：只认出共用位汀思黎，够久也算下半场
         detector = HalfSwitch(REAL_UPPER, REAL_LOWER)
-        for i in range(1, 30):  # 6 秒，远超 PARTIAL
-            self.assertIsNone(detector.look((None, 'tinsley', None, None), i*.2, visible=True))
-        self.assertFalse(detector.armed)
+        shared = (None, 'tinsley', None, None)
+        at = None
+        for i in range(1, 40):
+            if detector.look(shared, i*.2, visible=True) is not None:
+                at = i*.2
+                break
+        self.assertAlmostEqual(at, .2 + axis_halves.PARTIAL)
+        self.assertEqual(detector.stage, 1)
+
+    def test_opening_lower_face_conflicting_with_upper_switches_without_seeing_upper(self):
+        # 实机第二场开场：在场 2 号位汀思黎认不出，只认出 3 号位馨西亚二世（与上半场 3 号位梭闪冲突、却对得上下半场）
+        detector = HalfSwitch(REAL_UPPER, REAL_LOWER)
+        faces = (None, None, 'cynthia-ii', None)
+        at = None
+        for i in range(1, 30):
+            if detector.look(faces, i*.2, visible=True) is not None:
+                at = i*.2
+                break
+        self.assertAlmostEqual(at, .2 + axis_halves.OPEN)
+        self.assertEqual(detector.stage, 1)
+        # 换到下半场后只认得出馨西亚二世，凑不出上半队，不会又退回上半场
+        for i in range(1, 15):
+            self.assertIsNone(detector.look(faces, 9+i*.2, visible=True))
+        self.assertEqual(detector.stage, 1)
+
+    def test_opening_lower_face_needs_the_wheel_to_be_visible(self):
+        detector = HalfSwitch(REAL_UPPER, REAL_LOWER)
+        faces = (None, None, 'cynthia-ii', None)
+        for i in range(1, 30):
+            self.assertIsNone(detector.look(faces, i*.2))
+        self.assertEqual(detector.stage, 0)
+
+    def test_opening_lower_face_resets_when_the_upper_team_shows_up(self):
+        detector = HalfSwitch(REAL_UPPER, REAL_LOWER)
+        faces = (None, None, 'cynthia-ii', None)
+        for i in range(1, 4):  # 0.6 秒，还不到 OPEN
+            self.assertIsNone(detector.look(faces, i*.2, visible=True))
+        self.assertIsNone(detector.look((None, None, 'susan', 'feys'), .8, visible=True))
+        for i in range(1, 4):  # 重新计时，再 0.6 秒仍不换
+            self.assertIsNone(detector.look(faces, .8+i*.2, visible=True))
+        self.assertEqual(detector.stage, 0)
+
+    def test_an_upper_face_conflicting_with_lower_is_not_an_opening_lower_team(self):
+        # 上半队在打、在场梭闪认不出：只认出 2 号位汀思黎和 4 号位菲斯；4 号位与下半场的库拉蒂冲突，不能算下半队
+        detector = HalfSwitch(REAL_UPPER, REAL_LOWER)
+        faces = (None, 'tinsley', None, 'feys')
+        for i in range(1, 20):
+            self.assertIsNone(detector.look(faces, i*.2, visible=True))
         self.assertEqual(detector.stage, 0)
 
     def test_partial_lower_resets_when_the_upper_team_shows_up_again(self):
@@ -334,6 +380,25 @@ if Case is not None:
             self.frames(1.5)
             self.assertEqual(self.task._stage, 1)
             self.assertIs(self.task.view().axis, self.lower)
+            self.assertEqual(self.task.info['状态'], '已换到下半场，按「下半」打轴')
+
+        def test_a_battle_that_starts_with_the_lower_team_switches_without_false_mismatch(self):
+            # 实机第二场：开场就是灰姑娘队，在场 2 号位汀思黎认不出，只认出 3 号位馨西亚二世
+            self.upper = axis.parse('名称: 上半\n队伍: 侦探, 汀思黎, 梭闪, 菲斯\n1 技能')
+            self.lower = axis.parse('名称: 下半\n队伍: 灰姑娘, 汀思黎, 馨西亚二世, 库拉蒂\n1 技能')
+            self.found = self.upper, ''
+            self.visible = True
+            self.members = (None, None, 'cynthia-ii', None)
+            self.reason = '3 号位是馨西亚二世，轴里写的是梭闪'
+            self.frames(.6)
+            self.assertEqual(self.task._stage, 0)
+            self.assertEqual(self.task._reason, '')  # 定队前不把下半队报成队不对
+            self.assertEqual(self.task.view().part, 1)
+            self.reason = ''
+            self.frames(.5)
+            self.assertEqual(self.task._stage, 1)
+            view = self.task.view()
+            self.assertEqual((view.axis, view.part), (self.lower, 2))
             self.assertEqual(self.task.info['状态'], '已换到下半场，按「下半」打轴')
 
         def test_two_frames_of_lower_faces_do_not_switch(self):

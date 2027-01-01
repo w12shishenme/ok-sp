@@ -343,7 +343,9 @@ class AxisAssist:
             follow = self._follow
             if follow is not None:
                 slot = self._slot(frame, follow.axis)
-                self._compare(frame, slot, follow.axis)
+                # 两套轴时上半队还没在轮盘确认过（本场可能开场就是下半队）：先让换场检测定队，别把下半队报成「队不对」。
+                if self._detector is None or self._stage or self._detector.armed:
+                    self._compare(frame, slot, follow.axis)
                 self._listen(True)
                 with self._lock:
                     if clock_seen:
